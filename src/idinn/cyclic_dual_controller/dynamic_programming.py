@@ -71,7 +71,7 @@ class DynamicProgrammingController(BaseDPController):
                 ipe0 = int(ip0) - dem0
                 state_next = (ipe0,) + pipeline0 + (qr0,)
 
-                if state_next not in vf:
+                if (state_next not in vf) or (vf[state_next] > 10e9 - 1.0):
                     valid = False
                     break
 
@@ -124,7 +124,7 @@ class DynamicProgrammingController(BaseDPController):
                     ipe0 = int(ip0) - dem0
                     state1 = (ipe0,) + pipeline0 + (qr0,)
 
-                    if state1 not in vf:
+                    if (state1 not in vf) or (vf[state1] > 10e9 - 1.0):
                         valid = False
                         break
 
@@ -137,7 +137,7 @@ class DynamicProgrammingController(BaseDPController):
                     ipe1 = int(ip1) - dem1
                     state_next = (ipe1,) + pipeline1 + (0,)
 
-                    if state_next not in vf:
+                    if (state_next not in vf) or (vf[state_next] > 10e9 - 1.0):
                         valid = False
                         break
 
@@ -195,7 +195,7 @@ class DynamicProgrammingController(BaseDPController):
                         ipe0 = int(ip0) - dem0
                         state1 = (ipe0,) + pipeline0 + (qr0,)
 
-                        if state1 not in vf:
+                        if (state1 not in vf) or (vf[state1] > 10e9 - 1.0):
                             valid = False
                             break
 
@@ -208,7 +208,7 @@ class DynamicProgrammingController(BaseDPController):
                         ipe1 = int(ip1) - dem1
                         state2 = (ipe1,) + pipeline1 + (0,)
 
-                        if state2 not in vf:
+                        if (state2 not in vf) or (vf[state2] > 10e9 - 1.0):
                             valid = False
                             break
 
@@ -221,7 +221,7 @@ class DynamicProgrammingController(BaseDPController):
                         ipe2 = int(ip2) - dem2
                         state_next = (ipe2,) + pipeline2 + (0,)
 
-                        if state_next not in vf:
+                        if (state_next not in vf) or (vf[state_next] > 10e9 - 1.0):
                             valid = False
                             break
 
@@ -248,6 +248,195 @@ class DynamicProgrammingController(BaseDPController):
         n = lead_time + 1
         base_stock_ub = n * exp_demand + support * np.sqrt(n * np.log(1 + b / h) / 2)
         return np.ceil(base_stock_ub)
+    """
+    @no_type_check
+    def fit(
+        self,
+        sourcing_model: DualSourcingModel,
+        max_iterations: int = 1000000,
+        tolerance: float = 10e-8,
+        validation_freq: int = 100,
+        log_freq: int = 100,
+    ) -> None:
+        """
+    """
+        Fit the controller to the given sourcing model.
+
+        Parameters
+        ----------
+        sourcing_model : DualSourcingModel
+            The sourcing model to fit the controller to.
+        max_iterations : int, default is 1000000
+            Specifies the maximum number of iterations to run.
+        tolerance : float, default is 10e-8
+            Specifies the tolerance to check if the value function has converged.
+        validation_freq : int, default is 100
+            Specifies how many iteration to run before checking the tolerance is reached, e.g. `validation_freq=10` runs validation every 10 epochs.
+        log_freq : int, default is 10
+            Specifies how many training epochs to run before logging the training loss.
+        """
+    """
+        self.sourcing_model = sourcing_model
+        
+        # Check demand is uniform distributed
+        if not isinstance(sourcing_model.demand_generator, UniformDemand):
+            raise ValueError(
+                "DynamicProgrammingController only supports uniform demand distribution."
+            )
+        # Check if the expedited_lead_time is 0
+        if sourcing_model.expedited_lead_time != 0:
+            raise ValueError(
+                "DynamicProgrammingController only supports expedited_lead_time = 0."
+            )
+
+        start_time = datetime.now()
+        logger.info(f"Starting dynamic programming at {start_time}")
+        logger.info(
+            f"Sourcing model parameters: batch_size={self.sourcing_model.batch_size}, "
+            f"lead_time={self.sourcing_model.lead_time}, init_inventory={self.sourcing_model.init_inventory.int().item()}, "
+            f"demand_generator={self.sourcing_model.demand_generator.__class__.__name__}"
+        )
+        logger.info(
+            f"Training parameters: max_iterations={max_iterations}, tolerance={tolerance}, "
+            f"cycle_length={self.cycle_length}"
+        )
+
+        min_demand = int(sourcing_model.demand_generator.get_min_demand())
+        max_demand = int(sourcing_model.demand_generator.get_max_demand())
+        exp_demand = (max_demand + min_demand) / 2.0
+        support = max_demand - min_demand
+        h = sourcing_model.get_holding_cost()
+        b = sourcing_model.get_shortage_cost()
+        ce = sourcing_model.get_expedited_order_cost()
+        le = sourcing_model.get_expedited_lead_time()
+        lr = sourcing_model.get_regular_lead_time()
+
+        base_e = DynamicProgrammingController._get_basestock_ub(
+            exp_demand=exp_demand, lead_time=le, support=support, h=h, b=b
+        )
+        base_r = DynamicProgrammingController._get_basestock_ub(
+            exp_demand=exp_demand, lead_time=lr, support=support, h=h, b=b
+        )
+        max_ip = int(max(base_r * self.cycle_length, base_e))
+        min_ip = int(min(base_r, base_e) - max_demand * self.cycle_length)
+        max_order = max_ip + min_ip
+        dim_pipeline = lr - le - 1
+
+        # In a cycle of length N, the single regular order must cover N periods
+        # of demand, so the rational upper bound on qr0 is N × single-period bound.
+        # The expedited orders per period stay bounded by the single-period bound.
+        max_order_regular = int(self.cycle_length * max_order)
+        max_order_expedited = max_order
+
+        # Pipeline slots must accommodate the largest regular order that can
+        # enter the pipeline, which is max_order_regular.
+        pipeline_ub = max(int(max_demand), max_order_regular)
+
+
+        demand_prob = Dict.empty(key_type=types.int64, value_type=types.float64)
+        demand_prob_ = sourcing_model.demand_generator.enumerate_support()
+        for k, v in demand_prob_.items():
+            demand_prob[k] = v
+
+        states_ = list(
+            product(
+                range(-abs(min_ip), max_ip + 1),
+                *(range(int(pipeline_ub + 1) + 1),) * int(dim_pipeline),
+            )
+        )
+        states = List()
+        for state in states_:
+            states.append(state)
+
+        # Actions: (qr0, qe0, qe1, ..., qe_{N-1}) — 1 regular + N expedited per cycle
+        #actions_ = list(product(range(max_order), repeat=self.cycle_length + 1))
+        #actions = List()
+        #for action in actions_:
+        #    actions.append(action)
+
+        # Actions: (qr0, qe0, qe1, ..., qe_{N-1})
+        actions_ = list(product(
+            range(max_order_regular),
+            *([range(max_order_expedited)] * self.cycle_length),
+        ))
+        actions = List()
+        for action in actions_:
+            actions.append(action)
+
+        # Select Bellman update for the configured cycle length
+        _vf_update = {
+            1: DynamicProgrammingController._vf_update_n1,
+            2: DynamicProgrammingController._vf_update_n2,
+            3: DynamicProgrammingController._vf_update_n3,
+        }[self.cycle_length]
+
+        # Values can be initiated arbitrarily
+        vals = np.repeat(1.0, len(states))
+        vf_ = dict(zip(states, vals))
+        vf = Dict.empty(
+            key_type=types.UniTuple(types.int64, lr), value_type=types.float64
+        )
+        for k, v in vf_.items():
+            vf[k] = v
+
+        all_values = np.zeros(max_iterations, dtype=float)
+        these_values = np.zeros(len(states))
+        iteration_arr = []
+        value_arr = []
+        qf = {}
+        val = 0
+
+        for iteration in tqdm(range(max_iterations)):
+            # Store each updated value before writing back (Gauss-Seidel style)
+            for idx, state in enumerate(states):
+                these_values[idx] = _vf_update(
+                    demand_prob, min_demand, max_demand, ce, h, b, state, vf, actions
+                )[0]
+            for idx, state in enumerate(states):
+                vf[state] = these_values[idx]
+
+            iter_vals = np.array([val for val in vf.values() if val < 10e8])
+            this_average = np.mean(iter_vals)
+
+            val = this_average / (iteration + 1)
+            all_values[iteration] = val
+
+            if iteration > 1 and iteration % log_freq == 0:
+                logger.info(
+                    f"Epoch {iteration}/{max_iterations} - Value: {all_values[iteration]:.4f}"
+                )
+
+            if iteration > 1 and iteration % validation_freq == 0:
+                iteration_arr.append(iteration)
+                value_arr.append(all_values[iteration])
+                delta = all_values[iteration - 1] - all_values[iteration]
+                if delta <= tolerance:
+                    for state in states:
+                        qa = _vf_update(
+                            demand_prob,
+                            min_demand,
+                            max_demand,
+                            ce,
+                            h,
+                            b,
+                            state,
+                            vf,
+                            actions,
+                        )[1]
+                        if qa is not None:
+                            qf[state] = qa
+                    break
+
+        self.qf = qf
+        self.vf = val
+
+        end_time = datetime.now()
+        duration = end_time - start_time
+        logger.info(f"Dynamic programming completed at {end_time}")
+        logger.info(f"Total training duration: {duration}")
+        logger.info(
+            f"Final best cost: {self.get_average_cost(self.sourcing_model, sourcing_periods=1000, seed=42):.4f}"
+        )"""
 
     @no_type_check
     def fit(
@@ -270,8 +459,9 @@ class DynamicProgrammingController(BaseDPController):
         tolerance : float, default is 10e-8
             Specifies the tolerance to check if the value function has converged.
         validation_freq : int, default is 100
-            Specifies how many iteration to run before checking the tolerance is reached, e.g. `validation_freq=10` runs validation every 10 epochs.
-        log_freq : int, default is 10
+            Specifies how many iteration to run before checking the tolerance is reached,
+            e.g. `validation_freq=10` runs validation every 10 epochs.
+        log_freq : int, default is 100
             Specifies how many training epochs to run before logging the training loss.
         """
         self.sourcing_model = sourcing_model
@@ -315,10 +505,28 @@ class DynamicProgrammingController(BaseDPController):
         base_r = DynamicProgrammingController._get_basestock_ub(
             exp_demand=exp_demand, lead_time=lr, support=support, h=h, b=b
         )
-        min_ip = int(min(base_r, base_e) - max_demand)
-        max_ip = int(max(base_r, base_e))
-        max_order = max_ip + min_ip
+
+        # Original single-period bounds (unchanged from the paper)
+        min_ip_single = int(min(base_r, base_e) - max_demand)
+        max_ip_single = int(max(base_r, base_e))
+        max_order_single = max_ip_single + min_ip_single
+
+        # Cyclic scaling: regular order covers N periods, expedited stays per-period
+        max_order_regular = int(self.cycle_length * max_order_single)
+        max_order_expedited = max_order_single
+
+        # Widen IP range to account for cyclic bunching
+        min_ip = int(min(base_r, base_e) - max_demand * self.cycle_length)
+        max_ip = int(max(base_r * self.cycle_length, base_e))
+
+        # Pipeline must hold the largest regular order
+        pipeline_ub = max(int(max_demand), max_order_regular)
         dim_pipeline = lr - le - 1
+
+        logger.info(
+            f"Bounds: max_order_regular={max_order_regular}, max_order_expedited={max_order_expedited}, "
+            f"min_ip={min_ip}, max_ip={max_ip}, pipeline_ub={pipeline_ub}, dim_pipeline={dim_pipeline}"
+        )
 
         demand_prob = Dict.empty(key_type=types.int64, value_type=types.float64)
         demand_prob_ = sourcing_model.demand_generator.enumerate_support()
@@ -327,19 +535,24 @@ class DynamicProgrammingController(BaseDPController):
 
         states_ = list(
             product(
-                range(-min_ip, max_ip + 1),
-                *(range(int(max_demand) + 1),) * int(dim_pipeline),
+                range(-abs(min_ip), max_ip + 1),
+                *(range(pipeline_ub + 1),) * int(dim_pipeline),
             )
         )
         states = List()
         for state in states_:
             states.append(state)
 
-        # Actions: (qr0, qe0, qe1, ..., qe_{N-1}) — 1 regular + N expedited per cycle
-        actions_ = list(product(range(max_order), repeat=self.cycle_length + 1))
+        # Actions: (qr0, qe0, qe1, ..., qe_{N-1})
+        actions_ = list(product(
+            range(max_order_regular),
+            *([range(max_order_expedited)] * self.cycle_length),
+        ))
         actions = List()
         for action in actions_:
             actions.append(action)
+
+        logger.info(f"State space size: {len(states)}, Action space size: {len(actions)}")
 
         # Select Bellman update for the configured cycle length
         _vf_update = {
@@ -365,11 +578,12 @@ class DynamicProgrammingController(BaseDPController):
         val = 0
 
         for iteration in tqdm(range(max_iterations)):
-            # Store each updated value before writing back (Gauss-Seidel style)
+            # Store each updated value before writing back
             for idx, state in enumerate(states):
                 these_values[idx] = _vf_update(
                     demand_prob, min_demand, max_demand, ce, h, b, state, vf, actions
                 )[0]
+            # Batch update after all states computed
             for idx, state in enumerate(states):
                 vf[state] = these_values[idx]
 
@@ -488,6 +702,7 @@ class DynamicProgrammingController(BaseDPController):
         Each cycle covers `cycle_length` real periods: one regular + expedited
         order in period 0, then expedited-only orders in periods 1..N-1.
         """
+        sourcing_model.reset()
         if seed is not None:
             torch.manual_seed(seed)
 

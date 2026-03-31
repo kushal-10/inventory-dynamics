@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 CHECKPOINT_PATH = "models/trained/best_model.pt"
 SEEDED_DIR = "models/trained/seeded"
 BEST_MODEL_PATH = "models/trained/best_model.pt"
-N_SEEDS = 10
+N_SEEDS = 100
 EVAL_PERIODS = 1000
 EVAL_SEEDS = 50
 
@@ -36,7 +36,7 @@ def get_sourcing_model() -> DualSourcingModel:
         shortage_cost=495,
         init_inventory=6,
         demand_generator=UniformDemand(0, 4),
-        batch_size=1,
+        batch_size=256,
     )
 
 
@@ -136,7 +136,7 @@ def infer():
 
     costs = []
     with torch.no_grad():
-        for seed in tqdm(range(100)):
+        for seed in tqdm(range(500)):
             cost = controller.get_average_cost(
                 sourcing_model=sourcing_model,
                 sourcing_periods=1000,
