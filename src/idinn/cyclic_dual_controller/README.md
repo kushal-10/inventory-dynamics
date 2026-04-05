@@ -10,6 +10,7 @@ This module implements multi-period (cyclic) controllers for dual-sourcing inven
 | `cyclic_dual_neural.py` | `CyclicDualNeuralController` — neural network cyclic policy |
 | `dynamic_programming.py` | `DynamicProgrammingController` — optimal cyclic policy via value iteration |
 | `dynamic_programming_parity.py` | `DynamicProgrammingParityController` — period-aware optimal policy via value iteration |
+| `parity_dual_neural.py` | `ParityDualNeuralController` — N separate networks, one per period, trained jointly |
 
 ---
 
@@ -259,3 +260,100 @@ order = controller.predict(
 ```
 
 > `_period` is automatically reset to 0 at the start of `get_total_cost`. If calling `predict` standalone across multiple periods, `_period` persists across calls — reset it via `controller.reset()` if needed.
+
+---
+
+## `ParityDualNeuralController` (period-aware NN)
+
+Neural network counterpart to `DynamicProgrammingParityController`. Uses **N separate networks** — one per period in the cycle — trained jointly with a single Adam optimizer. Each network receives the actual realized state at its period, so decisions at period t > 0 respond to demand that occurred in earlier periods of the same cycle.
+
+### Network structure
+
+| Period | Network | Output heads | Decision |
+|---|---|---|---|
+| t = 0 | `networks[0]` | 2 — (qr, qe) | regular + expedited order |
+| t > 0 | `networks[t]` | 1 — (qe,) | expedited only; qr forced to 0 |
+
+All networks share the same hidden-layer architecture and input features but have **independent weights**.
+
+### Key differences from `CyclicDualNeuralController`
+
+| Aspect | `CyclicDualNeuralController` | `ParityDualNeuralController` |
+|---|---|---|
+| Networks | 1 | N (one per period) |
+| Output heads | N + 1 | 2 (period 0) / 1 (period t > 0) |
+| Decision cadence | once per cycle | once per real period |
+| State at decision time | period-0 state only | actual realized state at each period |
+| `predict` returns | all N actions at once | `(qr, qe)` for current period |
+| Period tracking | external | internal (`_period` auto-increments) |
+
+### Constructor
+
+```python
+from idinn.cyclic_dual_controller.parity_dual_neural import ParityDualNeuralController
+import torch
+
+controller = ParityDualNeuralController(
+    hidden_layers=[64, 32, 16, 8],
+    activation=torch.nn.CELU(alpha=1.0),
+    n_cycles=2,
+)
+```
+
+### Training
+
+```python
+controller.fit(
+    sourcing_model=sourcing_model,
+    sourcing_periods=100,
+    epochs=3000,
+    validation_sourcing_periods=500,
+    parameters_lr=3e-4,
+    init_inventory_lr=1e-1,
+    seed=42,
+    checkpoint_path="models/trained/parity/best_model.pt",
+)
+```
+
+The best checkpoint stores the `(NN weights, init_inventory)` pair that achieved the lowest validation cost — both are snapshotted together at the same epoch, so inference cost matches the reported validation cost.
+
+### Inference
+
+```python
+# Each predict call handles one real period and auto-increments _period
+qr, qe = controller.predict(
+    current_inventory=6,
+    past_regular_orders=[2, 3],
+    output_tensor=True,
+)
+```
+
+### Checkpoint management
+
+```python
+# Save
+controller.save_checkpoint("models/trained/parity/best_model.pt")
+
+# Load
+controller = ParityDualNeuralController.load_checkpoint(
+    path="models/trained/parity/best_model.pt",
+    sourcing_model=sourcing_model,
+)
+```
+
+### Pretraining CLI
+
+`src/idinn/finetuning/parity_pre_training.py` mirrors the `pre_training.py` workflow for `ParityDualNeuralController`. **Run from the repository root.**
+
+```bash
+# Train a single model (seed=42)
+python src/idinn/finetuning/parity_pre_training.py --train
+
+# Train N_SEEDS models, evaluate each, keep the best
+python src/idinn/finetuning/parity_pre_training.py --seed_train
+
+# Load best model and run inference over 100 seeds
+python src/idinn/finetuning/parity_pre_training.py --infer
+```
+
+Checkpoints are saved under `models/trained/parity/`. Training logs are written to `src/idinn/finetuning/tune_parity_neural.log`.

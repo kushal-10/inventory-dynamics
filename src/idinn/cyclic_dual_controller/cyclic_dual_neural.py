@@ -248,6 +248,7 @@ class CyclicDualNeuralController(torch.nn.Module, BaseNeuralController):
         )
 
         min_loss = np.inf
+        best_init_inventory = sourcing_model.init_inventory.item()
 
         for epoch in tqdm(range(epochs)):
             
@@ -282,6 +283,7 @@ class CyclicDualNeuralController(torch.nn.Module, BaseNeuralController):
                 if eval_loss < min_loss:
                     min_loss = eval_loss
                     best_state = self.state_dict()
+                    best_init_inventory = sourcing_model.init_inventory.item()
 
            
             end_time = datetime.now()
@@ -297,6 +299,7 @@ class CyclicDualNeuralController(torch.nn.Module, BaseNeuralController):
                 )
 
         self.load_state_dict(best_state)
+        sourcing_model.init_inventory.data.fill_(best_init_inventory)
 
         end_time = datetime.now()
         duration = end_time - start_time
