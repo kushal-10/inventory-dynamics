@@ -9,7 +9,7 @@ This module implements multi-period (cyclic) controllers for dual-sourcing inven
 | `base.py` | Abstract base classes (`BaseDPController`, `BaseNeuralController`) |
 | `cyclic_dual_neural.py` | `CyclicDualNeuralController` — neural network cyclic policy |
 | `dynamic_programming.py` | `DynamicProgrammingController` — optimal cyclic policy via value iteration |
-| `dynamic_programming_parity.py` | Experimental parity-constrained variant (unused) |
+| `dynamic_programming_parity.py` | `DynamicProgrammingParityController` — period-aware optimal policy via value iteration |
 
 ---
 
@@ -221,3 +221,41 @@ orders = controller.predict(
     past_expedited_orders=[1],
 )
 ```
+
+`predict` returns all `cycle_length + 1` actions at once — `(qr0, qe0, qe1, ...)` — because the policy is determined per-cycle, not per-period.
+
+---
+
+## `DynamicProgrammingParityController` (period-aware)
+
+An improved DP controller that extends the state with a **parity index** `t ∈ {0, ..., N-1}` tracking the current position within the cycle. This makes the value function strictly period-aware: the same `(ip, pipeline)` can have a different optimal action depending on whether a regular order can be placed (`t=0`) or not (`t>0`).
+
+### Key differences from `DynamicProgrammingController`
+
+| Aspect | `DynamicProgrammingController` | `DynamicProgrammingParityController` |
+|---|---|---|
+| State | `(ip, pipeline...)` | `(t, ip, pipeline...)` |
+| Bellman update | N-period unrolled (one per cycle length) | Single-period, unified for all N |
+| Actions at t=0 | `(qr, qe)` bundled with future `qe_t` | `(qr, qe)` only |
+| Actions at t>0 | bundled in cycle | `(0, qe)` only |
+| `predict` returns | all N actions at once | one `(qr, qe)` per call |
+| Period tracking | external (caller loops over cycle) | internal (`_period` auto-increments) |
+| State space size | S | N × S |
+
+### Usage
+
+```python
+from idinn.cyclic_dual_controller import DynamicProgrammingParityController
+
+controller = DynamicProgrammingParityController(cycle_length=2)
+controller.fit(sourcing_model=sourcing_model, max_iterations=1000000, tolerance=1e-7)
+
+# Each predict call returns (qr, qe) for the current period and advances _period
+order = controller.predict(
+    current_inventory=6,
+    past_regular_orders=[2, 3],
+)
+# order = (qr, qe) — qr > 0 only on period 0 of each cycle
+```
+
+> `_period` is automatically reset to 0 at the start of `get_total_cost`. If calling `predict` standalone across multiple periods, `_period` persists across calls — reset it via `controller.reset()` if needed.
