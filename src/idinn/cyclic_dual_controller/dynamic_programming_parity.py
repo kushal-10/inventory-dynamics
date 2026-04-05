@@ -1,369 +1,456 @@
+import logging
+from datetime import datetime
+from itertools import product
+from typing import Dict as TypingDict
+from typing import List as TypingList
+from typing import Optional, Tuple, Union, no_type_check
 
-# import logging
-# from datetime import datetime
-# from itertools import product
-# from typing import Dict as TypingDict
-# from typing import List as TypingList
-# from typing import Optional, Tuple, Union, no_type_check
+import numpy as np
+import torch
+from numba import njit, types  # type: ignore
+from numba.typed import Dict, List
+from tqdm import tqdm
 
-# import numpy as np
-# import torch
-# from numba import njit, types  # type: ignore
-# from numba.typed import Dict, List
-# from tqdm import tqdm
+from ..demand import UniformDemand
+from ..sourcing_model import DualSourcingModel
+from .base import BaseDPController
 
-# from ..sourcing_model import DualSourcingModel
-# from ..dual_controller.base import BasePeriodicDualController
-
-# # Get root logger
-# logger = logging.getLogger()
-
-
-# class DynamicProgrammingController(BasePeriodicDualController):
-#     def __init__(self) -> None:
-#         self.sourcing_model = None
-#         self.qf = None
-#         self.vf = None
-#         logger.info("Initialized DynamicProgrammingController")
-
-#     @staticmethod
-#     @njit
-#     def _vf_update(
-#         demand_prob: TypingDict[int, float],
-#         min_demand: int,
-#         max_demand: int,
-#         ce: float,
-#         h: float,
-#         b: float,
-#         state: Tuple[int, ...],
-#         vf: TypingDict[Tuple[int, ...], float],
-#         actions: TypingList[Tuple[int, int]],
-#     ) -> Tuple[float, Optional[Tuple[int, int]]]:
-#         """
-#         vf_update is a function that calculates a single value iteration update.
-#         """
-#         best_action = None
-#         best_cost = 10e9
-
-#         current_phase = state[-1]
-#         current_pipeline = state[1:-1]
-#         ip_e = state[0]
-
-#         for qe, qr in actions:
-
-#             if current_phase==0 and qr!=0:
-#                 continue # skip the instances where qr is placed in an even time period - this is restricted 
-            
-#             # Immediate cost of action
-#             cost = qe * ce
-            
-#             # partial inventory update
-#             ip_e_partial = ip_e + qe + current_pipeline[0] # Regular order arriving at time t 
-
-#             for dem in range(int(min_demand), int(max_demand) + 1):
-#                 ipe_new = int(ip_e_partial) - dem
-
-#                 inventory_on_hand = ipe_new - current_pipeline[0]
-
-#                 inv_cost = h*inventory_on_hand if inventory_on_hand>0 else b*-inventory_on_hand
-
-#                 next_phase = 1-current_phase
-#                 next_state = (ipe_new,) + current_pipeline[1:] + (qr,) + (next_phase,)
-
-#                 if (next_state not in vf) or (vf[next_state] > 10e9 - 1.0):
-#                     cost = 10e9
-#                     break
-
-#                 cost += demand_prob[dem] * (inv_cost + vf[next_state])
-
-#             if cost < best_cost:
-#                 best_cost = cost
-#                 best_action = (qr, qe)
-
-#         return best_cost, best_action
-
-#     @staticmethod
-#     def _get_basestock_ub(
-#         exp_demand: float, lead_time: int, support: float, h: float, b: float
-#     ) -> float:
-#         """
-#         Get an upper bound on the single-source basestock level based on
-#         Hoeffding's inequality.
-#         """
-#         n = lead_time + 1
-#         base_stock_ub = n * exp_demand + support * np.sqrt(n * np.log(1 + b / h) / 2)
-#         return np.ceil(base_stock_ub)
-
-#     @no_type_check
-#     def fit(
-#         self,
-#         sourcing_model: DualSourcingModel,
-#         max_iterations: int = 1000000,
-#         tolerance: float = 10e-8,
-#         validation_freq: int = 100,
-#         log_freq: int = 100,
-#     ) -> None:
-#         """
-#         Fit the controller to the given sourcing model.
-
-#         Parameters
-#         ----------
-#         sourcing_model : DualSourcingModel
-#             The sourcing model to fit the controller to.
-#         max_iterations : int, default is 1000000
-#             Specifies the maximum number of iterations to run.
-#         tolerance : float, default is 10e-8
-#             Specifies the tolerance to check if the value function has converged.
-#         validation_freq : int, default is 100
-#             Specifies how many iteration to run before checking the tolerance is reached, e.g. `validation_freq=10` runs validation every 10 epochs.
-#         log_freq : int, default is 10
-#             Specifies how many training epochs to run before logging the training loss.
-#         """
-#         self.sourcing_model = sourcing_model
-
-#         # Check demand is uniform distributed
-#         # if not isinstance(sourcing_model.demand_generator, UniformDemand):
-#         #     raise ValueError(
-#         #         "DynamicProgrammingController only supports uniform demand distribution."
-#         #     )
-#         # Check if the expedited_lead_time is 0
-#         if sourcing_model.expedited_lead_time != 0:
-#             raise ValueError(
-#                 "DynamicProgrammingController only supports expedited_lead_time = 0."
-#             )
-
-#         start_time = datetime.now()
-#         logger.info(f"Starting dynamic programming at {start_time}")
-#         logger.info(
-#             f"Sourcing model parameters: batch_size={self.sourcing_model.batch_size}, "
-#             f"lead_time={self.sourcing_model.lead_time}, init_inventory={self.sourcing_model.init_inventory.int().item()}, "
-#             f"demand_generator={self.sourcing_model.demand_generator.__class__.__name__}"
-#         )
-#         logger.info(
-#             f"Training parameters: max_iterations={max_iterations}, tolerance={tolerance}"
-#         )
-
-#         min_demand = int(sourcing_model.demand_generator.get_min_demand())
-#         max_demand = int(sourcing_model.demand_generator.get_max_demand())
-#         exp_demand = (max_demand + min_demand) / 2.0
-#         support = max_demand - min_demand
-#         h = sourcing_model.get_holding_cost()
-#         b = sourcing_model.get_shortage_cost()
-#         ce = sourcing_model.get_expedited_order_cost()
-#         le = sourcing_model.get_expedited_lead_time()
-#         lr = sourcing_model.get_regular_lead_time()
-
-#         base_e = DynamicProgrammingController._get_basestock_ub(
-#             exp_demand=exp_demand, lead_time=le, support=support, h=h, b=b
-#         )
-#         base_r = DynamicProgrammingController._get_basestock_ub(
-#             exp_demand=exp_demand, lead_time=lr, support=support, h=h, b=b
-#         )
-#         min_ip = int(min(base_r, base_e) - max_demand)
-#         max_ip = int(max(base_r, base_e))
-#         max_order = max_ip + min_ip
-#         dim_pipeline = lr - le - 1
-
-#         demand_prob = Dict.empty(key_type=types.int64, value_type=types.float64)
-#         demand_prob_ = sourcing_model.demand_generator.enumerate_support()
-#         for k, v in demand_prob_.items():
-#             demand_prob[k] = v
-
-#         # states_ = list(
-#         #     product(
-#         #         range(-min_ip, max_ip + 1),
-#         #         *(range(int(max_demand) + 1),) * int(dim_pipeline),
-#         #     )
-#         # )
-#         states = []
-#         all_possible_states = []
-#         for state in product(
-#             range(-min_ip, max_ip + 1),
-#             *(range(int(max_demand) + 1),) * dim_pipeline,
-#             (0, 1),
-#         ):
-#             *_, phase = state
-#             pipeline = state[1:-1]
-
-#             all_possible_states.append(state)
-#             # unreachable: regular order placed in even period
-#             if phase == 1 and pipeline[-1] != 0:
-#                 continue
-
-#             states.append(state)
-
-#         logger.info(f"All possible states : {len(all_possible_states)}, Pruned {len(all_possible_states)-len(states)} states")
-#         logger.info(f"Generated {len(states)} states")
-
-#         actions_ = list(product(range(max_order), range(max_order)))
-#         actions = List()
-#         for action in actions_:
-#             actions.append(action)
-
-#         logger.info(f"Possible actions : {actions}")
-#         logger.info(f"Generated {len(actions)} actions")
-
-#         # Values can be initiated arbitrarily
-#         vals = np.repeat(1.0, len(states))
-#         vf_ = dict(zip(states, vals))
-#         vf = Dict.empty(
-#             key_type=types.UniTuple(types.int64, lr+1), value_type=types.float64
-#         )
-#         for k, v in vf_.items():
-#             vf[k] = v
-
-#         all_values = np.zeros(max_iterations, dtype=float)
-#         these_values = np.zeros(len(states))
-#         iteration_arr = []
-#         value_arr = []
-#         qf = {}
-#         val = 0
-
-#         for iteration in tqdm(range(max_iterations)):
-#             # We first store each newly updated state
-#             for idx, state in enumerate(states):
-#                 these_values[idx] = DynamicProgrammingController._vf_update(
-#                     demand_prob, min_demand, max_demand, ce, h, b, state, vf, actions
-#                 )[0]
-#             # After the minimum for each state has been calculated, we update the states
-#             # If done in the same loop, converge sucks even more
-#             for idx, state in enumerate(states):
-#                 vf[state] = these_values[idx]
-
-#             iter_vals = np.array([val for val in vf.values() if val < 10e8])
-#             this_average = np.mean(iter_vals)
-
-#             val = this_average / (iteration + 1)
-#             all_values[iteration] = val
-
-#             if iteration > 1 and iteration % log_freq == 0:
-#                 logger.info(
-#                     f"Epoch {iteration}/{max_iterations} - Value: {all_values[iteration]:.4f}"
-#                 )
-
-#             # if iteration > 1 and iteration % validation_freq == 0:
-#             #     iteration_arr.append(iteration)
-#             #     value_arr.append(all_values[iteration])
-#             #     delta = all_values[iteration - 1] - all_values[iteration]
-#             #     if delta <= tolerance:
-#             #         for state in states:
-#             #             qa = DynamicProgrammingController._vf_update(
-#             #                 demand_prob,
-#             #                 min_demand,
-#             #                 max_demand,
-#             #                 ce,
-#             #                 h,
-#             #                 b,
-#             #                 state,
-#             #                 vf,
-#             #                 actions,
-#             #             )[1]
-#             #             if qa is not None:
-#             #                 qf[state] = qa
-#             #         break
-#             if iteration > 1 and iteration % validation_freq == 0:
-#                 iteration_arr.append(iteration)
-#                 value_arr.append(all_values[iteration])
-#                 delta = all_values[iteration - 1] - all_values[iteration]
-
-#                 if delta <= tolerance:
-
-#                     # ================================
-#                     # 🔧 NORMALIZE VALUE FUNCTION HERE
-#                     # ================================
-#                     ref_vals = [
-#                         v for k, v in vf.items()
-#                         if k[-1] == 0 and v < 1e8   # phase = 0 reference
-#                     ]
-
-#                     if len(ref_vals) == 0:
-#                         raise RuntimeError(
-#                             "No finite reference values found for phase=0. "
-#                             "State space or transitions are inconsistent."
-#                         )
-
-#                     baseline = np.mean(ref_vals)
-
-#                     for k in vf:
-#                         vf[k] -= baseline
-#                     # ================================
-
-#                     # 🔽 NOW extract optimal policy
-#                     for state in states:
-#                         qa = DynamicProgrammingController._vf_update(
-#                             demand_prob,
-#                             min_demand,
-#                             max_demand,
-#                             ce,
-#                             h,
-#                             b,
-#                             state,
-#                             vf,
-#                             actions,
-#                         )[1]
-#                         if qa is not None:
-#                             qf[state] = qa
-
-#                     break
+logger = logging.getLogger()
 
 
-#         self.qf = qf
-#         self.vf = val
+class DynamicProgrammingParityController(BaseDPController):
+    """
+    Dynamic programming controller with a period-aware (parity) state.
 
-#         end_time = datetime.now()
-#         duration = end_time - start_time
-#         logger.info(f"Dynamic programming completed at {end_time}")
-#         logger.info(f"Total training duration: {duration}")
-#         logger.info(
-#             f"Final best cost: {self.get_periodic_average_cost(self.sourcing_model, sourcing_periods=1000, seed=42):.4f}"
-#         )
+    The state includes a parity index t ∈ {0, ..., N-1} tracking the current
+    position within the N-period cycle. This lets the value function assign
+    distinct costs to the same (ip, pipeline) depending on whether a regular
+    order can be placed (t=0) or not (t>0), making the policy strictly more
+    accurate than the cycle-unrolled formulation.
 
-#     def predict(
-#         self,
-#         current_inventory: Union[int, torch.Tensor],
-#         past_regular_orders: Optional[Union[TypingList[int], torch.Tensor]] = None,
-#         past_expedited_orders: Optional[Union[TypingList[int], torch.Tensor]] = None,
-#         phase: int = 0,
-#         output_tensor: bool = False,
-#     ) -> Union[Tuple[torch.Tensor, torch.Tensor], Tuple[int, int]]:
-#         """
+    State layout : (t, ip, pipeline[0], ..., pipeline[dim-1])
+    Action layout: (qr, qe)  —  qr > 0 only when t == 0; qr = 0 for t > 0.
 
-#         Parameters
-#         ----------
-#         current_inventory : int, or torch.Tensor
-#             Current inventory.
-#         past_regular_orders : list, or torch.Tensor, optional
-#             Past regular orders. If the length of `past_regular_orders` is lower than `regular_lead_time`, it will be padded with zeros. If the length of `past_regular_orders` is higher than `regular_lead_time`, only the last `regular_lead_time` orders will be used during inference.
-#         past_expedited_orders : list, or torch.Tensor, optional
-#             Past expedited orders. Since `expedited_lead_time` is assumed to be 0 for DynamicProgrammingController and the batch size is assumed to be 1, the input of `past_expedited_orders` is optional and will be ignored.
-#         output_tensor : bool, default is False
-#             If True, the replenishment order quantity will be returned as a torch.Tensor. Otherwise, it will be returned as an integer.
+    The controller tracks the current period internally via ``_period``, which
+    is auto-incremented on every call to :meth:`predict` and reset to 0 at
+    the start of :meth:`get_total_cost`.
+    """
 
-#         """
-#         if self.sourcing_model is None:
-#             raise AttributeError("The controller is not trained.")
+    def __init__(self, cycle_length: int = 2) -> None:
+        if cycle_length not in (1, 2, 3):
+            raise ValueError("cycle_length must be 1, 2, or 3")
+        self.cycle_length = cycle_length
+        self.sourcing_model = None
+        self.qf = None
+        self.vf = None
+        self._period: int = 0
+        logger.info(
+            f"Initialized DynamicProgrammingParityController with cycle_length={cycle_length}"
+        )
 
-#         regular_lead_time = self.sourcing_model.get_regular_lead_time()
+    # ------------------------------------------------------------------
+    # Single unified Bellman update (period-aware)
+    # ------------------------------------------------------------------
 
-#         current_inventory = self._check_current_inventory(current_inventory)
-#         past_regular_orders = self._check_past_orders(
-#             past_regular_orders, regular_lead_time
-#         )
+    @staticmethod
+    @njit
+    def _vf_update(
+        n: int,
+        demand_prob: TypingDict[int, float],
+        min_demand: int,
+        max_demand: int,
+        ce: float,
+        h: float,
+        b: float,
+        state: Tuple[int, ...],
+        vf: TypingDict[Tuple[int, ...], float],
+        actions: TypingList[Tuple[int, int]],
+    ) -> Tuple[float, Optional[Tuple[int, int]]]:
+        """
+        Single-period Bellman update for any period t within an N-period cycle.
 
-#         first = (
-#             current_inventory.squeeze()
-#             + past_regular_orders.squeeze()[-regular_lead_time]
-#         )
-#         second = past_regular_orders.squeeze()[-regular_lead_time + 1 :]
+        The current period t is read from ``state[0]``. The caller is responsible
+        for passing the correct ``actions`` list:
+        - period 0  → (qr, qe) pairs where qr ≥ 0
+        - period t>0 → (0, qe) pairs only
 
-#         key = tuple([int(first)] + second.int().tolist() + [phase])
+        State layout: (t, ip, pipeline[0], ..., pipeline[dim-1])
+        Next state  : ((t+1) % n, ipe, pipeline[1:], qr)
 
-#         if output_tensor:
-#             return torch.tensor([[self.qf[key][0]]]), torch.tensor([[self.qf[key][1]]])
-#         else:
-#             return self.qf[key]
+        The inventory cost follows the same convention as the cycle-unrolled DP:
+        it is applied to ``ipe - pipeline[0]``, i.e. inventory after expedited
+        arrival and demand but before the regular pipeline arrival.
 
-#     def reset(self) -> None:
-#         self.qf = None
-#         self.vf = None
-#         self.sourcing_model = None
+        Parameters
+        ----------
+        n : int
+            Cycle length.
+        demand_prob : numba Dict[int, float]
+            Probability mass for each demand realisation.
+        min_demand, max_demand : int
+            Support bounds of the demand distribution.
+        ce : float
+            Per-unit cost of an expedited order.
+        h : float
+            Per-unit holding cost.
+        b : float
+            Per-unit shortage (backlog) cost.
+        state : tuple of int
+            Current state (t, ip, pipeline...) of length lr + 1.
+        vf : numba Dict[tuple, float]
+            Current value function estimate.
+        actions : numba List of (int, int)
+            Candidate (qr, qe) action pairs for this period.
+
+        Returns
+        -------
+        best_cost : float
+        best_action : (qr, qe) or None
+        """
+        t = state[0]
+        t_next = (t + 1) % n
+
+        best_cost = 10e9
+        best_action = None
+
+        for qr, qe in actions:
+            immediate_cost = qe * ce
+            expected_cost = 0.0
+            valid = True
+
+            # state[1] = ip, state[2] = pipeline[0] (arrives this period)
+            ip_new = state[1] + qe + state[2]
+
+            for dem in range(int(min_demand), int(max_demand) + 1):
+                ipe = int(ip_new) - dem
+
+                # Shift pipeline: drop pipeline[0], append new regular order
+                state_next = (t_next, ipe) + state[3:] + (qr,)
+
+                if state_next not in vf:
+                    valid = False
+                    break
+
+                inv = ipe - state[2]
+                inv_cost = inv * h if inv >= 0 else -inv * b
+                expected_cost += demand_prob[dem] * (inv_cost + vf[state_next])
+
+            if valid and (immediate_cost + expected_cost) < best_cost:
+                best_cost = immediate_cost + expected_cost
+                best_action = (qr, qe)
+
+        return best_cost, best_action
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _get_basestock_ub(
+        exp_demand: float, lead_time: int, support: float, h: float, b: float
+    ) -> float:
+        """Upper bound on the base-stock level via Hoeffding's inequality."""
+        n = lead_time + 1
+        base_stock_ub = n * exp_demand + support * np.sqrt(n * np.log(1 + b / h) / 2)
+        return np.ceil(base_stock_ub)
+
+    # ------------------------------------------------------------------
+    # Fit
+    # ------------------------------------------------------------------
+
+    @no_type_check
+    def fit(
+        self,
+        sourcing_model: DualSourcingModel,
+        max_iterations: int = 1000000,
+        tolerance: float = 10e-8,
+        validation_freq: int = 100,
+        log_freq: int = 100,
+    ) -> None:
+        """
+        Fit the controller to the given sourcing model.
+
+        Parameters
+        ----------
+        sourcing_model : DualSourcingModel
+            The sourcing model to fit the controller to.
+        max_iterations : int, default 1000000
+            Maximum number of value-iteration sweeps.
+        tolerance : float, default 10e-8
+            Convergence threshold on the change in average value.
+        validation_freq : int, default 100
+            How often (in iterations) to check the convergence criterion.
+        log_freq : int, default 100
+            How often (in iterations) to log the current value.
+        """
+        self.sourcing_model = sourcing_model
+
+        if not isinstance(sourcing_model.demand_generator, UniformDemand):
+            raise ValueError(
+                "DynamicProgrammingParityController only supports uniform demand."
+            )
+        if sourcing_model.expedited_lead_time != 0:
+            raise ValueError(
+                "DynamicProgrammingParityController only supports expedited_lead_time = 0."
+            )
+
+        start_time = datetime.now()
+        logger.info(f"Starting parity DP at {start_time}")
+        logger.info(
+            f"Sourcing model: batch_size={sourcing_model.batch_size}, "
+            f"lead_time={sourcing_model.lead_time}, "
+            f"demand={sourcing_model.demand_generator.__class__.__name__}"
+        )
+        logger.info(
+            f"Training: max_iterations={max_iterations}, tolerance={tolerance}, "
+            f"cycle_length={self.cycle_length}"
+        )
+
+        min_demand = int(sourcing_model.demand_generator.get_min_demand())
+        max_demand = int(sourcing_model.demand_generator.get_max_demand())
+        exp_demand = (max_demand + min_demand) / 2.0
+        support = max_demand - min_demand
+        h = sourcing_model.get_holding_cost()
+        b = sourcing_model.get_shortage_cost()
+        ce = sourcing_model.get_expedited_order_cost()
+        le = sourcing_model.get_expedited_lead_time()
+        lr = sourcing_model.get_regular_lead_time()
+        n = self.cycle_length
+
+        base_e = DynamicProgrammingParityController._get_basestock_ub(
+            exp_demand, le, support, h, b
+        )
+        base_r = DynamicProgrammingParityController._get_basestock_ub(
+            exp_demand, lr, support, h, b
+        )
+        min_ip = int(min(base_r, base_e) - max_demand)
+        max_ip = int(max(base_r, base_e))
+        max_order = max_ip + min_ip
+        dim_pipeline = lr - le - 1
+
+        demand_prob = Dict.empty(key_type=types.int64, value_type=types.float64)
+        for k, v in sourcing_model.demand_generator.enumerate_support().items():
+            demand_prob[k] = v
+
+        # State space: (t, ip, pipeline...) — N times larger than the period-agnostic DP
+        states_ = list(
+            product(
+                range(n),                                              # t ∈ {0, ..., N-1}
+                range(-min_ip, max_ip + 1),                          # ip
+                *(range(int(max_demand) + 1),) * int(dim_pipeline),  # pipeline entries
+            )
+        )
+        states = List()
+        for s in states_:
+            states.append(s)
+
+        # Period-0 actions: qr can be non-zero
+        actions_0_ = list(product(range(max_order), repeat=2))
+        actions_0 = List()
+        for a in actions_0_:
+            actions_0.append(a)
+
+        # Period t>0 actions: qr is always 0, only qe varies
+        actions_t_ = [(0, qe) for qe in range(max_order)]
+        actions_t = List()
+        for a in actions_t_:
+            actions_t.append(a)
+
+        # Value function keyed on states of length lr + 1
+        vf_ = {s: 1.0 for s in states_}
+        vf = Dict.empty(
+            key_type=types.UniTuple(types.int64, lr + 1), value_type=types.float64
+        )
+        for k, v in vf_.items():
+            vf[k] = v
+
+        all_values = np.zeros(max_iterations, dtype=float)
+        these_values = np.zeros(len(states))
+        iteration_arr = []
+        value_arr = []
+        qf = {}
+        val = 0
+
+        for iteration in tqdm(range(max_iterations)):
+            for idx, state in enumerate(states):
+                acts = actions_0 if state[0] == 0 else actions_t
+                these_values[idx] = DynamicProgrammingParityController._vf_update(
+                    n, demand_prob, min_demand, max_demand, ce, h, b, state, vf, acts
+                )[0]
+            for idx, state in enumerate(states):
+                vf[state] = these_values[idx]
+
+            iter_vals = np.array([v for v in vf.values() if v < 10e8])
+            this_average = np.mean(iter_vals)
+            val = this_average / (iteration + 1)
+            all_values[iteration] = val
+
+            if iteration > 1 and iteration % log_freq == 0:
+                logger.info(
+                    f"Epoch {iteration}/{max_iterations} - Value: {all_values[iteration]:.4f}"
+                )
+
+            if iteration > 1 and iteration % validation_freq == 0:
+                iteration_arr.append(iteration)
+                value_arr.append(all_values[iteration])
+                delta = all_values[iteration - 1] - all_values[iteration]
+                if delta <= tolerance:
+                    for state in states:
+                        acts = actions_0 if state[0] == 0 else actions_t
+                        qa = DynamicProgrammingParityController._vf_update(
+                            n, demand_prob, min_demand, max_demand, ce, h, b, state, vf, acts
+                        )[1]
+                        if qa is not None:
+                            qf[state] = qa
+                    break
+
+        self.qf = qf
+        self.vf = val
+        self._period = 0
+
+        end_time = datetime.now()
+        logger.info(f"Parity DP completed at {end_time}, duration: {end_time - start_time}")
+        logger.info(
+            f"Final best cost: "
+            f"{self.get_average_cost(self.sourcing_model, sourcing_periods=1000, seed=42):.4f}"
+        )
+
+    # ------------------------------------------------------------------
+    # Predict
+    # ------------------------------------------------------------------
+
+    def predict(
+        self,
+        current_inventory: Union[int, torch.Tensor],
+        past_regular_orders: Optional[Union[TypingList[int], torch.Tensor]] = None,
+        past_expedited_orders: Optional[Union[TypingList[int], torch.Tensor]] = None,
+        output_tensor: bool = False,
+    ) -> Union[Tuple[torch.Tensor, torch.Tensor], Tuple[int, int]]:
+        """
+        Return the action for the current period and advance the internal period counter.
+
+        The key into the policy table is ``(t, ip + pipeline[0], pipeline[1:])``,
+        where ``t = self._period``. After each call ``_period`` increments
+        mod ``cycle_length``.
+
+        Parameters
+        ----------
+        current_inventory : int or torch.Tensor
+            Current on-hand inventory.
+        past_regular_orders : list or torch.Tensor, optional
+            Past regular orders. Padded with zeros if shorter than ``regular_lead_time``.
+        past_expedited_orders : list or torch.Tensor, optional
+            Ignored. Expedited lead time is assumed to be 0.
+        output_tensor : bool, default False
+            If True, return a 2-tuple of ``torch.Tensor`` objects ``(qr, qe)``.
+
+        Returns
+        -------
+        (qr, qe) : tuple of int or torch.Tensor
+        """
+        if self.sourcing_model is None:
+            raise AttributeError("The controller is not trained.")
+
+        lr = self.sourcing_model.get_regular_lead_time()
+        t = self._period
+
+        current_inventory = self._check_current_inventory(current_inventory)
+        past_regular_orders = self._check_past_orders(past_regular_orders, lr)
+
+        first = (
+            current_inventory.squeeze()
+            + past_regular_orders.squeeze()[-lr]
+        )
+        second = past_regular_orders.squeeze()[-lr + 1:]
+        key = tuple([t, int(first)] + second.int().tolist())
+
+        action = self.qf[key]  # (qr, qe)
+        self._period = (self._period + 1) % self.cycle_length
+
+        if output_tensor:
+            return tuple(torch.tensor([[v]]) for v in action)
+        return action
+
+    # ------------------------------------------------------------------
+    # Cost
+    # ------------------------------------------------------------------
+
+    def get_last_cost(self, sourcing_model: DualSourcingModel) -> torch.Tensor:
+        """Calculate the cost for the latest period."""
+        last_regular_q = sourcing_model.get_last_regular_order()
+        last_expedited_q = sourcing_model.get_last_expedited_order()
+        regular_order_cost = sourcing_model.get_regular_order_cost()
+        expedited_order_cost = sourcing_model.get_expedited_order_cost()
+        holding_cost = sourcing_model.get_holding_cost()
+        shortage_cost = sourcing_model.get_shortage_cost()
+        current_inventory = sourcing_model.get_current_inventory()
+        return (
+            regular_order_cost * last_regular_q
+            + expedited_order_cost * last_expedited_q
+            + holding_cost * torch.relu(current_inventory)
+            + shortage_cost * torch.relu(-current_inventory)
+        )
+
+    @no_type_check
+    def get_total_cost(
+        self,
+        sourcing_model: DualSourcingModel,
+        sourcing_periods: int,
+        seed: Optional[int] = None,
+    ) -> torch.Tensor:
+        """
+        Calculate the total cost over ``sourcing_periods`` cycles.
+
+        Resets ``_period`` to 0 before evaluation. Each cycle consists of
+        ``cycle_length`` individual sourcing periods; ``predict`` is called
+        once per real period and handles period tracking internally.
+
+        Parameters
+        ----------
+        sourcing_model : DualSourcingModel
+        sourcing_periods : int
+            Number of cycles (each of length ``cycle_length``) to simulate.
+        seed : int, optional
+        """
+        if seed is not None:
+            torch.manual_seed(seed)
+
+        self._period = 0
+        total_cost = torch.tensor(0.0)
+
+        for _ in tqdm(range(sourcing_periods)):
+            for _ in range(self.cycle_length):
+                current_inventory = sourcing_model.get_current_inventory()
+                past_regular_orders = sourcing_model.get_past_regular_orders()
+                past_expedited_orders = sourcing_model.get_past_expedited_orders()
+
+                # predict returns (qr, qe) and auto-increments _period
+                actions = self.predict(
+                    current_inventory,
+                    past_regular_orders,
+                    past_expedited_orders,
+                    output_tensor=True,
+                )
+                sourcing_model.order(actions[0], actions[1])
+                total_cost += self.get_last_cost(sourcing_model).mean()
+
+        return total_cost
+
+    @no_type_check
+    def get_average_cost(
+        self,
+        sourcing_model: DualSourcingModel,
+        sourcing_periods: int,
+        seed: Optional[int] = None,
+    ) -> torch.Tensor:
+        """Calculate the average per-period cost."""
+        return (
+            self.get_total_cost(sourcing_model, sourcing_periods, seed)
+            / (sourcing_periods * self.cycle_length)
+        )
+
+    def reset(self) -> None:
+        self.qf = None
+        self.vf = None
+        self.sourcing_model = None
+        self._period = 0
