@@ -23,7 +23,7 @@ SEEDED_DIR = "models/trained/seeded"
 BEST_MODEL_PATH = "models/trained/best_model.pt"
 N_SEEDS = 100
 EVAL_PERIODS = 1000
-EVAL_SEEDS = 50
+EVAL_SEEDS = 500
 
 
 def get_sourcing_model() -> DualSourcingModel:

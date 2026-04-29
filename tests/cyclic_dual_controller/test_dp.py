@@ -15,12 +15,12 @@ logger = logging.getLogger(__name__)
 def test_dp():
 
     sourcing_model = DualSourcingModel(
-        regular_lead_time=2,
+        regular_lead_time=3,
         expedited_lead_time=0,
         regular_order_cost=0,
         expedited_order_cost=20,
         holding_cost=5,
-        shortage_cost=95,
+        shortage_cost=495,
         init_inventory=0,
         demand_generator=UniformDemand(0,4),
         batch_size=1 
@@ -28,7 +28,7 @@ def test_dp():
 
 
     dp_controller = DynamicProgrammingController(
-        cycle_length=2
+        cycle_length=4
     )
 
     dp_controller.fit(
