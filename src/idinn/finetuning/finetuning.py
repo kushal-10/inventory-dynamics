@@ -11,22 +11,23 @@ from src.idinn.demand import UniformDemand
 # ---------------------------------------------------------------------
 # Sourcing model parameters — edit these to configure the finetuning run
 # ---------------------------------------------------------------------
-REGULAR_LEAD_TIME     = 2      # options: 2, 3, 4
+REGULAR_LEAD_TIME     = 3      # options: 2, 3, 4
 EXPEDITED_LEAD_TIME   = 0
 REGULAR_ORDER_COST    = 0
 EXPEDITED_ORDER_COST  = 20     # e.g. 5, 10, 20
 HOLDING_COST          = 5
-SHORTAGE_COST         = 95    # e.g. 95, 495
+SHORTAGE_COST         = 495    # e.g. 95, 495
 INIT_INVENTORY        = 0
 DEMAND_LOW            = 0
-DEMAND_HIGH           = 4      # options: 4, 8
+DEMAND_HIGH           = 8      # options: 4, 8
 N_CYCLES              = 2      # options: 2, 3  (controls output heads)
 
 # ---------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------
-PRETRAINED_PATH = "models/trained/best_model.pt"
+PRETRAINED_PATH = "models/trained/finetuned_lt4_nc2_sc95_ec20_d0-4.pt"
 FINETUNED_DIR   = "models/trained/finetuned"
+
 
 # Auto-generated name encodes the key parameters
 _model_name = (
@@ -42,12 +43,12 @@ FINETUNED_PATH = os.path.join(FINETUNED_DIR, _model_name)
 # ---------------------------------------------------------------------
 # Training hyperparameters
 # ---------------------------------------------------------------------
-FINETUNE_EPOCHS               = 2000
+FINETUNE_EPOCHS               = 4000
 FINETUNE_SOURCING_PERIODS     = 100
 FINETUNE_VALIDATION_PERIODS   = 1000
-FINETUNE_PARAMETERS_LR        = 1e-4   # lower LR to preserve pretrained features
+FINETUNE_PARAMETERS_LR        = 4e-4   # lower LR to preserve pretrained features
 FINETUNE_INIT_INVENTORY_LR    = 1e-1
-FINETUNE_SEED                 = 42
+FINETUNE_SEED                 = 7
 
 EVAL_PERIODS = 1000
 EVAL_SEEDS   = 500

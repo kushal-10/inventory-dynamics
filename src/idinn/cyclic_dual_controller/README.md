@@ -84,7 +84,7 @@ controller.fit(
     init_inventory_freq=4,
     parameters_lr=3e-4,
     seed=42,
-    checkpoint_path="models/trained/best_model.pt",  # optional; saves best by val cost
+    checkpoint_path="models/trained/finetuned_lt4_nc2_sc95_ec20_d0-4.pt",  # optional; saves best by val cost
 )
 ```
 
@@ -142,7 +142,7 @@ std_cost  = torch.std(torch.stack(costs)).item()
 Checkpoints are saved automatically during `fit()` whenever validation cost improves (if `checkpoint_path` is provided). To save manually:
 
 ```python
-controller.save_checkpoint("models/trained/best_model.pt")
+controller.save_checkpoint("models/trained/finetuned_lt4_nc2_sc95_ec20_d0-4.pt")
 ```
 
 The checkpoint dict contains: `model_state_dict`, `hidden_layers`, `n_cycles`, `init_inventory`.
@@ -153,7 +153,7 @@ The checkpoint dict contains: `model_state_dict`, `hidden_layers`, `n_cycles`, `
 sourcing_model = DualSourcingModel(...)   # must match training config
 
 controller = CyclicDualNeuralController.load_checkpoint(
-    path="models/trained/best_model.pt",
+    path="models/trained/finetuned_lt4_nc2_sc95_ec20_d0-4.pt",
     sourcing_model=sourcing_model,
 )
 ```
@@ -169,13 +169,13 @@ controller = CyclicDualNeuralController.load_checkpoint(
 `src/idinn/finetuning/pre_training.py` automates training and evaluation of `CyclicDualNeuralController` across multiple random seeds. **Run from the repository root.**
 
 ```bash
-# Train a single model (seed=42) → saves to models/trained/best_model.pt
+# Train a single model (seed=42) → saves to models/trained/finetuned_lt4_nc2_sc95_ec20_d0-4.pt
 python src/idinn/finetuning/pre_training.py --train
 
 # Train 10 models (seeds 0–9), evaluate each, keep the best
 python src/idinn/finetuning/pre_training.py --seed_train
 
-# Load best_model.pt and run inference over 100 seeds
+# Load finetuned_lt4_nc2_sc95_ec20_d0-4.pt and run inference over 100 seeds
 python src/idinn/finetuning/pre_training.py --infer
 ```
 

@@ -28,7 +28,7 @@ def test_dp():
 
 
     dp_controller = DynamicProgrammingController(
-        cycle_length=2
+        cycle_length=3
     )
 
     dp_controller.fit(

@@ -21,9 +21,9 @@ logger = logging.getLogger(__name__)
 CHECKPOINT_PATH = "models/trained/best_model.pt"
 SEEDED_DIR = "models/trained/seeded"
 BEST_MODEL_PATH = "models/trained/best_model.pt"
-N_SEEDS = 100
+N_SEEDS = 150
 EVAL_PERIODS = 1000
-EVAL_SEEDS = 50
+EVAL_SEEDS = 500
 
 
 def get_sourcing_model() -> DualSourcingModel:
@@ -33,9 +33,9 @@ def get_sourcing_model() -> DualSourcingModel:
         regular_order_cost=0,
         expedited_order_cost=20,
         holding_cost=5,
-        shortage_cost=495,
+        shortage_cost=95,
         init_inventory=6,
-        demand_generator=UniformDemand(0, 4),
+        demand_generator=UniformDemand(0, 8),
         batch_size=256,
     )
 
@@ -48,11 +48,11 @@ def train():
         )
 
     sourcing_model = get_sourcing_model()
-    controller = CyclicDualNeuralController(hidden_layers=[64, 32, 16, 8], n_cycles=2)
+    controller = CyclicDualNeuralController(hidden_layers=[64, 32, 16, 8,4], n_cycles=3)
     controller.fit(
         sourcing_model=sourcing_model,
         sourcing_periods=100,
-        epochs=8500,
+        epochs=5500,
         validation_sourcing_periods=1000,
         parameters_lr=3e-4,
         seed=42,
@@ -67,7 +67,7 @@ def seed_train():
     best_cost = float('inf')
     best_seed = None
 
-    for i in range(1, N_SEEDS + 1):
+    for i in range(100, N_SEEDS+1):
         seed = i - 1  # seeds 0..9
         checkpoint_path = os.path.join(SEEDED_DIR, f"model{i}.pt")
 
@@ -78,11 +78,11 @@ def seed_train():
             print(f"\n[Seed {seed}] Training model {i}/{N_SEEDS}...")
             logger.info(f"Seed {seed} — starting training, saving to {checkpoint_path}")
             sourcing_model = get_sourcing_model()
-            controller = CyclicDualNeuralController(hidden_layers=[64, 32, 16, 8], n_cycles=2)
+            controller = CyclicDualNeuralController(hidden_layers=[64, 32, 16, 8,4], n_cycles=3)
             controller.fit(
                 sourcing_model=sourcing_model,
                 sourcing_periods=100,
-                epochs=8500,
+                epochs=5500,
                 validation_sourcing_periods=1000,
                 parameters_lr=3e-4,
                 seed=seed,

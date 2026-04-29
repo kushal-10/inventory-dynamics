@@ -22,7 +22,7 @@ class CyclicDualNeuralController(torch.nn.Module, BaseNeuralController):
 
     def __init__(
         self, 
-        hidden_layers: List[int] = [128, 64, 32, 16, 8],
+        hidden_layers: List[int] = [128, 64, 32, 16, 8,4],
         activation: torch.nn.Module = torch.nn.CELU(alpha=1.0),
         n_cycles: int = 2
         ) -> None:
